@@ -790,3 +790,8 @@ body .trend-tip-time { font-size: 10px; font-weight: 500; letter-spacing: 0; }
 body .trend-tip-name, body .trend-tip-text, body .trend-tip-delta { font-size: 11px; }
 body .trend-tip-text { font-weight: 600; }
 body .trend-tip { filter: drop-shadow(0 4px 10px rgb(92 64 44 / 0.12)); }
+
+/* Eldi 로고: 자체 색이 있으므로 필터 제거 */
+body .brand-icon { filter: none; border-radius: 0; width: 36px; height: 36px; }
+body .brand-icon { width: 40px; height: 40px; }
+body .brand-icon { width: 34px; height: 34px; }
