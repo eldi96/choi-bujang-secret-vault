@@ -1,8 +1,5 @@
 {
   "schema": "alekov.student-appearance.v1",
   "appName": "Eldi",
-  "palette": {
-    "accent": "#1d6f5f"
-  },
-  "dashboardPreset": "student-first"
+  "dashboardPreset": "default"
 }

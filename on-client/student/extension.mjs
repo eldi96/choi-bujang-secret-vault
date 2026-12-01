@@ -126,63 +126,447 @@ const svgEl = (parent, tag, attrs = {}, text) => {
   return node;
 };
 const STATE_MARK = { 'state-ok': '✓ ', 'state-error': '✕ ', 'state-empty': '? ', 'state-loading': '… ' };
-const INK = '#1c2430';
+const INK = '#111111';
+const SOFT = '#5f6368';
+const LINE = '#ececec';
 
 // 큰 숫자 세 개: CPU · 메모리 · 디스크 남은 공간. [실측] 값만 넣습니다.
-function figuresSvg(parent, figures, label) {
-  const svg = svgEl(parent, 'svg', { viewBox: '0 0 360 64', width: '100%', role: 'img', 'aria-label': label });
-  figures.forEach((f, i) => {
-    const x = 6 + i * 120;
-    svgEl(svg, 'text', { x, y: 38, 'font-size': 32, 'font-weight': 700, fill: INK }, f.value == null ? '확인 불가' : `${f.value}%`);
-    svgEl(svg, 'text', { x, y: 58, 'font-size': 12, fill: '#4b5563' }, f.label);
+// 큰 숫자는 일반 글자로 만듭니다(글자 확대·좁은 화면을 그대로 따라갑니다). 막대는 progress 요소라 style 속성이 필요 없습니다.
+function figuresBlock(parent, figures, label) {
+  const box = el(parent, 'div', null, 'figures');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', label);
+  figures.forEach((f) => {
+    const known = typeof f.value === 'number';
+    // 주의 기준은 표시용입니다(판정 아님). 색과 함께 「주의」 글자를 붙입니다.
+    const warn = known && (f.low ? f.value < f.limit : f.value >= f.limit);
+    const item = el(box, 'div', null, warn ? 'figure figure-warn' : 'figure');
+    el(item, 'strong', known ? `${f.value}%` : '확인 불가', known ? 'figure-value' : 'figure-value figure-unknown');
+    el(item, 'span', warn ? `${f.label} · 주의` : f.label, 'figure-label');
+    const bar = el(item, 'progress');
+    bar.max = 100;
+    bar.value = known ? f.value : 0;
+    bar.setAttribute('aria-hidden', 'true');
   });
-  return svg;
+  return box;
 }
 
 // 추이 선 그래프. 실패한 조회나 읽지 못한 값은 선을 잇지 않고 끊습니다(정상처럼 잇지 않음).
 const SERIES = [
-  { key: 'cpuRaw', short: 'CPU', name: 'CPU 사용률', unit: '%', dash: '', marker: 'circle', color: '#2357c6', legend: '실선 ●' },
-  { key: 'mem', short: '메모리', name: '메모리 사용률', unit: '%', dash: '7 4', marker: 'square', color: '#9a5b00', legend: '파선 ■' },
-  { key: 'diskFree', short: '디스크', name: '디스크 남은 공간', unit: '%', dash: '2 4', marker: 'triangle', color: '#1d7a3e', legend: '점선 ▲' },
+  { key: 'cpuRaw', short: 'CPU', name: 'CPU 사용률', unit: '%', dash: '', marker: 'circle', color: '#2563eb', legend: '실선 ●' },
+  { key: 'mem', short: '메모리', name: '메모리 사용률', unit: '%', dash: '7 4', marker: 'square', color: '#b45309', legend: '파선 ■' },
+  { key: 'diskFree', short: '디스크', name: '디스크 남은 공간', unit: '%', dash: '2 4', marker: 'triangle', color: '#15803d', legend: '점선 ▲' },
 ];
+// 매끈한 곡선(단조 보간: 점 사이에서 실제 값보다 튀어 오르지 않음).
+function smoothPath(pts) {
+  if (pts.length < 3) return `M${pts.map((p) => p.join(',')).join('L')}`;
+  const n = pts.length, d = [], m = [];
+  for (let i = 0; i < n - 1; i++) d.push((pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]));
+  m[0] = d[0]; m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (2 * d[i - 1] * d[i]) / (d[i - 1] + d[i]);
+  let s = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = (pts[i + 1][0] - pts[i][0]) / 3;
+    s += `C${pts[i][0] + h},${pts[i][1] + m[i] * h} ${pts[i + 1][0] - h},${pts[i + 1][1] - m[i + 1] * h} ${pts[i + 1][0]},${pts[i + 1][1]}`;
+  }
+  return s;
+}
+let trendIntroDone = false;
+const fmtClock = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false }) : ''; };
+// 추이 그래프. 강조색 하나(CPU) + 회색 두 개(메모리 파선, 디스크 점선). 선 끝에 이름을 직접 붙입니다.
+// 인터랙션: 시점 안내선·축 시각 표시·값 상자(직전 대비 포함), 지표 강조(요약 줄에 마우스), 지표 끄고 켜기(요약 줄 클릭), ←/→/Home/End 키.
 function trendSvg(parent, rows) {
-  const W = 600, H = 200, L = 38, R = 112, T = 14, B = 30;
-  const endLabels = [];
-  const svg = svgEl(parent, 'svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img',
-    'aria-label': `내 PC 추이 선 그래프. 최근 ${rows.length}회의 CPU 사용률, 메모리 사용률, 디스크 남은 공간(%). 같은 값이 아래 목록에 글자로 있습니다.` });
-  svgEl(svg, 'title', {}, '내 PC 추이 선 그래프');
+  const W = 1000, H = 320, L = 44, R = 112, T = 16, B = 34;
+  const svg = svgEl(parent, 'svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', class: trendIntroDone ? 'trend' : 'trend trend-intro',
+    'aria-label': `내 PC 추이 그래프. 최근 ${rows.length}회의 CPU 사용률, 메모리 사용률, 디스크 남은 공간(%). 같은 값이 아래 목록에 글자로 있습니다.` });
+  trendIntroDone = true;
   const x = (i) => L + (rows.length === 1 ? 0 : (i * (W - L - R)) / (rows.length - 1));
   const y = (v) => T + ((100 - Math.max(0, Math.min(100, v))) * (H - T - B)) / 100;
-  for (const g of [0, 50, 100]) {
-    svgEl(svg, 'line', { x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: '#d9dde3', 'stroke-width': 1 });
-    svgEl(svg, 'text', { x: L - 6, y: y(g) + 4, 'font-size': 11, 'text-anchor': 'end', fill: '#4b5563' }, `${g}%`);
+  const val = (r, s) => { const v = r.failed ? null : r[s.key]; return typeof v === 'number' && Number.isFinite(v) ? v : null; };
+  const defs = svgEl(svg, 'defs', {});
+  const grad = svgEl(defs, 'linearGradient', { id: 'eldi-trend-grad', x1: 0, y1: 0, x2: 0, y2: 1 });
+  svgEl(grad, 'stop', { offset: '0', class: 'grad-top' });
+  svgEl(grad, 'stop', { offset: '1', class: 'grad-bottom' });
+
+  for (const g of [0, 25, 50, 75, 100]) {
+    svgEl(svg, 'line', { x1: L, x2: W - R, y1: y(g), y2: y(g), class: g === 0 ? 'trend-axis' : 'trend-grid' });
+    if (g % 50 === 0) svgEl(svg, 'text', { x: L - 10, y: y(g) + 4, 'text-anchor': 'end', class: 'trend-tick' }, `${g}%`);
   }
-  const clock = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false }) : ''; };
-  svgEl(svg, 'text', { x: L, y: H - 8, 'font-size': 11, fill: '#4b5563' }, clock(rows[0].at));
-  svgEl(svg, 'text', { x: W - R, y: H - 8, 'font-size': 11, 'text-anchor': 'end', fill: '#4b5563' }, clock(rows[rows.length - 1].at));
-  const mark = (s, cx, cy) => {
-    const a = { fill: s.color, stroke: '#ffffff', 'stroke-width': 1 };
-    if (s.marker === 'circle') svgEl(svg, 'circle', { ...a, cx, cy, r: 4 });
-    else if (s.marker === 'square') svgEl(svg, 'rect', { ...a, x: cx - 4, y: cy - 4, width: 8, height: 8 });
-    else svgEl(svg, 'polygon', { ...a, points: `${cx},${cy - 5} ${cx - 5},${cy + 4} ${cx + 5},${cy + 4}` });
-  };
-  SERIES.forEach((s) => {
-    let run = [];
-    const flush = () => { if (run.length > 1) svgEl(svg, 'polyline', { points: run.map((p) => `${p[0]},${p[1]}`).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-dasharray': s.dash }); run = []; };
-    let last = null;
-    rows.forEach((r, i) => {
-      const v = r.failed ? null : r[s.key];
-      if (typeof v !== 'number' || !Number.isFinite(v)) { flush(); return; }
-      run.push([x(i), y(v)]); mark(s, x(i), y(v)); last = { cx: x(i), cy: y(v), v };
+  // 측정 시점마다 아주 작은 눈금. 시각 글자는 처음·가운데·끝만(축 숫자는 적게).
+  rows.forEach((_, i) => svgEl(svg, 'line', { x1: x(i), x2: x(i), y1: y(0), y2: y(0) + 4, class: 'trend-axis' }));
+  const ticks = rows.length > 4 ? [0, Math.floor((rows.length - 1) / 2), rows.length - 1] : rows.map((_, i) => i);
+  const axisLabels = svgEl(svg, 'g', { class: 'trend-axis-labels' });
+  ticks.forEach((i, k) => svgEl(axisLabels, 'text', { x: x(i), y: H - 8, 'text-anchor': k === 0 && ticks.length > 1 ? 'start' : i === rows.length - 1 && rows.length > 1 ? 'end' : 'middle', class: 'trend-tick' }, fmtClock(rows[i].at)));
+
+  const groups = {};
+  const endLabels = [];
+  [...SERIES].reverse().forEach((s) => { // CPU를 맨 위에 그리도록 역순
+    const si = SERIES.indexOf(s);
+    const g = svgEl(svg, 'g', { class: `series series-${si}`, 'data-series': s.key });
+    groups[s.key] = g;
+    const runs = []; let run = [];
+    rows.forEach((r, i) => { const v = val(r, s); if (v == null) { if (run.length) runs.push(run); run = []; return; } run.push([x(i), y(v), v]); });
+    if (run.length) runs.push(run);
+    runs.forEach((pts) => {
+      if (pts.length < 2) { svgEl(g, 'circle', { cx: pts[0][0], cy: pts[0][1], r: 3, fill: s.color }); return; }
+      const p = smoothPath(pts.map((q) => [q[0], q[1]]));
+      if (si === 0) svgEl(g, 'path', { d: `${p}L${pts[pts.length - 1][0]},${y(0)}L${pts[0][0]},${y(0)}Z`, fill: 'url(#eldi-trend-grad)', class: 'trend-area' });
+      svgEl(g, 'path', { d: p, fill: 'none', stroke: s.color, class: 'trend-halo' }); // 선 뒤 바탕색 테두리: 선이 겹쳐도 또렷하게
+      svgEl(g, 'path', { d: p, fill: 'none', stroke: s.color, 'stroke-dasharray': s.dash, class: `trend-line${si === 0 ? ' trend-line-main' : ''}` });
     });
-    flush();
-    if (last) endLabels.push({ cx: last.cx, ty: last.cy + 4, text: `${s.short} ${Math.round(last.v)}%` });
+    const lastRun = runs[runs.length - 1];
+    const last = lastRun ? lastRun[lastRun.length - 1] : null;
+    if (last) {
+      if (si === 0) svgEl(g, 'circle', { cx: last[0], cy: last[1], r: 5, fill: s.color, class: 'trend-pulse' });
+      const a = { fill: s.color, stroke: '#fbf8f4', 'stroke-width': 2, class: 'trend-end' };
+      if (s.marker === 'circle') svgEl(g, 'circle', { ...a, cx: last[0], cy: last[1], r: 4.5 });
+      else if (s.marker === 'square') svgEl(g, 'rect', { ...a, x: last[0] - 4.5, y: last[1] - 4.5, width: 9, height: 9, rx: 2 });
+      else svgEl(g, 'polygon', { ...a, points: `${last[0]},${last[1] - 6} ${last[0] - 5.5},${last[1] + 4.5} ${last[0] + 5.5},${last[1] + 4.5}` });
+      endLabels.push({ g, cx: last[0], ty: last[1] + 4, text: `${s.short} ${Math.round(last[2])}%`, main: si === 0 });
+    }
   });
-  // 오른쪽 끝 값 글자는 서로 14 이상 떨어뜨려 겹치지 않게 합니다(값이 가까워도 읽을 수 있게).
   endLabels.sort((a, b) => a.ty - b.ty);
-  endLabels.forEach((lab, i) => { if (i > 0 && lab.ty - endLabels[i - 1].ty < 14) lab.ty = endLabels[i - 1].ty + 14; });
-  endLabels.forEach((lab) => svgEl(svg, 'text', { x: lab.cx + 8, y: lab.ty, 'font-size': 12, 'font-weight': 700, fill: INK }, lab.text));
+  endLabels.forEach((lab, i) => { if (i > 0 && lab.ty - endLabels[i - 1].ty < 18) lab.ty = endLabels[i - 1].ty + 18; });
+  endLabels.forEach((lab) => svgEl(lab.g, 'text', { x: lab.cx + 12, y: lab.ty, class: lab.main ? 'trend-end-label is-main' : 'trend-end-label' }, lab.text));
+
+  // ── 마우스·키보드 인터랙션 ──
+  const hover = svgEl(svg, 'g', { class: 'trend-hover', visibility: 'hidden' });
+  const band = svgEl(hover, 'rect', { y: T, height: y(0) - T, width: 0, class: 'trend-band' });
+  const guide = svgEl(hover, 'line', { y1: T, y2: y(0), class: 'trend-guide' });
+  const dots = SERIES.map((s) => svgEl(hover, 'circle', { r: 5, fill: s.color, class: 'trend-dot' }));
+  const axisPill = svgEl(hover, 'g', {});
+  svgEl(axisPill, 'rect', { x: -52, y: H - 25, width: 104, height: 22, rx: 11, class: 'trend-axis-pill' });
+  const axisText = svgEl(axisPill, 'text', { x: 0, y: H - 9, 'text-anchor': 'middle', class: 'trend-axis-pill-text' });
+  const tip = svgEl(hover, 'g', { class: 'trend-tipbox' });
+  const TW = 138;
+  const tipBox = svgEl(tip, 'rect', { width: TW, height: 80, rx: 8, class: 'trend-tip' });
+  const tipHead = svgEl(tip, 'text', { x: 10, y: 18, class: 'trend-tip-time' });
+  const tipRows = SERIES.map((s) => {
+    const row = svgEl(tip, 'g', {});
+    svgEl(row, 'line', { x1: 10, x2: 20, y1: -3.5, y2: -3.5, stroke: s.color, 'stroke-width': 2, 'stroke-dasharray': s.dash ? '4 2.5' : '', 'stroke-linecap': 'round' });
+    const name = svgEl(row, 'text', { x: 26, y: 0, class: 'trend-tip-name' }, s.short);
+    const value = svgEl(row, 'text', { x: 100, y: 0, 'text-anchor': 'end', class: 'trend-tip-text' });
+    const delta = svgEl(row, 'text', { x: TW - 10, y: 0, 'text-anchor': 'end', class: 'trend-tip-delta' });
+    return { s, row, name, value, delta };
+  });
+  const hit = svgEl(svg, 'rect', { x: L - 10, y: T, width: W - L - R + 20, height: y(0) - T, fill: 'transparent', class: 'trend-hit' });
+  const step = rows.length > 1 ? (W - L - R) / (rows.length - 1) : 0;
+  let at = -1;
+  const show = (i) => {
+    at = Math.max(0, Math.min(rows.length - 1, i));
+    const r = rows[at], cx = x(at);
+    guide.setAttribute('x1', cx); guide.setAttribute('x2', cx);
+    { const bx = Math.max(L, cx - step / 2); band.setAttribute('x', bx); band.setAttribute('width', Math.max(0, Math.min(W - R, cx + step / 2) - bx)); }
+    axisPill.setAttribute('transform', `translate(${Math.max(L + 52, Math.min(W - R - 52, cx))},0)`);
+    axisText.textContent = fmtClock(r.at);
+    axisLabels.setAttribute('opacity', '0.25');
+    tipHead.textContent = r.failed ? `${at + 1}/${rows.length}회 · 조회 실패` : fmtClock(r.at);
+    let line = 0;
+    tipRows.forEach((t, k) => {
+      const off = groups[t.s.key].classList.contains('is-off');
+      const v = val(r, t.s);
+      dots[k].setAttribute('visibility', v != null && !off ? 'inherit' : 'hidden');
+      if (v != null) { dots[k].setAttribute('cx', cx); dots[k].setAttribute('cy', y(v)); }
+      t.row.setAttribute('visibility', off ? 'hidden' : 'inherit');
+      if (off) return;
+      t.row.setAttribute('transform', `translate(0,${36 + line * 16})`);
+      line += 1;
+      t.value.textContent = v == null ? '확인 불가' : `${Math.round(v)}%`;
+      const prev = at > 0 ? val(rows[at - 1], t.s) : null;
+      const d = v != null && prev != null ? Math.round(v) - Math.round(prev) : null;
+      t.delta.textContent = d == null ? '' : d === 0 ? '±0' : `${d > 0 ? '▲' : '▼'}${Math.abs(d)}`;
+    });
+    tipBox.setAttribute('height', 26 + line * 16);
+    const tx = cx + 18 + TW > W ? cx - 18 - TW : cx + 18;
+    tip.setAttribute('transform', `translate(${tx},${T + 4})`);
+    hover.setAttribute('visibility', 'visible');
+    svg.classList.add('is-hovering');
+  };
+  const hide = () => { hover.setAttribute('visibility', 'hidden'); axisLabels.removeAttribute('opacity'); svg.classList.remove('is-hovering'); };
+  hit.addEventListener('pointermove', (e) => { const b = hit.getBoundingClientRect(); show(Math.round(((e.clientX - b.left) / b.width) * (rows.length - 1))); });
+  hit.addEventListener('pointerleave', hide);
+  if (parent.tabIndex === 0) {
+    parent.addEventListener('keydown', (e) => {
+      const next = { ArrowLeft: at < 0 ? rows.length - 1 : at - 1, ArrowRight: at < 0 ? rows.length - 1 : at + 1, Home: 0, End: rows.length - 1 }[e.key];
+      if (next == null) return;
+      e.preventDefault(); show(next);
+    });
+    parent.addEventListener('blur', hide);
+  }
+  // 요약 줄과 연결: 지표 강조·끄고 켜기
+  svg.eldiFocus = (key) => { if (key) svg.setAttribute('data-focus', key); else svg.removeAttribute('data-focus'); };
+  svg.eldiToggle = (key) => {
+    const g = groups[key];
+    const visible = Object.values(groups).filter((n) => !n.classList.contains('is-off')).length;
+    if (!g.classList.contains('is-off') && visible === 1) return true; // 마지막 하나는 끄지 않음
+    g.classList.toggle('is-off');
+    if (at >= 0 && hover.getAttribute('visibility') === 'visible') show(at);
+    return !g.classList.contains('is-off');
+  };
   return svg;
+}
+
+// ───── 벤토 배치(보여 주는 방식만): 위에서 다 만든 조각과 이미 계산한 값을 칸에 담습니다. 새로 조회하거나 계산하지 않습니다. ─────
+const ICONS = {
+  refresh: 'M20 11a8 8 0 0 0-14.6-3.5M4 4v4h4M4 13a8 8 0 0 0 14.6 3.5M20 20v-4h-4',
+  eye: 'M2.5 12S6 5.5 12 5.5 21.500 12 21.500 12 18 18.500 12 18.500 2.5 12 2.500 12ZM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5Z',
+};
+const icon = (parent, name) => {
+  const svg = svgEl(parent, 'svg', { viewBox: '0 0 24 24', class: `icon icon-${name}`, 'aria-hidden': 'true', focusable: 'false' });
+  svgEl(svg, 'path', { d: ICONS[name], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+};
+// 추이 면적 그림: 세로축은 0~100% 고정이라 작은 변화를 크게 부풀리지 않습니다. 읽지 못한 조회에서는 끊습니다.
+// 처음 한 번만 선이 왼쪽부터 드러납니다(다시 조회할 때마다 반복하지 않음).
+const introDone = new Set();
+function areaChart(parent, rows, key, name) {
+  const ok = rows.filter((r) => !r.failed && isNum(r[key]));
+  if (ok.length < 2) { el(parent, 'p', '한 번 더 조회하면 추이가 보입니다', 'viz-empty'); return; }
+  const wrap = el(parent, 'div', null, 'area-wrap');
+  const svg = svgEl(wrap, 'svg', { viewBox: '0 0 160 52', class: introDone.has(key) ? 'area' : 'area area-intro', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  introDone.add(key);
+  const grad = svgEl(svgEl(svg, 'defs', {}), 'linearGradient', { id: `eldi-grad-${key}`, x1: 0, y1: 0, x2: 0, y2: 1 });
+  svgEl(grad, 'stop', { offset: '0', class: 'grad-top' });
+  svgEl(grad, 'stop', { offset: '1', class: 'grad-bottom' });
+  for (const gy of [14, 26, 38]) svgEl(svg, 'line', { x1: 0, x2: 160, y1: gy, y2: gy, class: 'area-grid', 'vector-effect': 'non-scaling-stroke' });
+  const px = (i) => (i * 160) / Math.max(1, rows.length - 1);
+  let run = [];
+  const flush = () => {
+    if (run.length > 1) {
+      const line = run.map((p) => p.join(',')).join(' ');
+      svgEl(svg, 'polygon', { class: 'area-grad', fill: `url(#eldi-grad-${key})`, points: `${run[0][0]},52 ${line} ${run[run.length - 1][0]},52` });
+      svgEl(svg, 'polyline', { class: 'area-line', points: line, 'vector-effect': 'non-scaling-stroke' });
+    }
+    run = [];
+  };
+  rows.forEach((r, i) => {
+    if (r.failed || !isNum(r[key])) { flush(); return; }
+    run.push([px(i), 50 - (Math.max(0, Math.min(100, r[key])) * 48) / 100]);
+  });
+  flush();
+
+  // 인터랙션: 마우스·키보드(←/→)로 측정 시점을 고르면 안내선과 그 시점 값이 글자로 나옵니다. 값은 이미 읽은 것만 씁니다.
+  const cross = svgEl(svg, 'line', { x1: 0, x2: 0, y1: 0, y2: 52, class: 'area-cross', 'vector-effect': 'non-scaling-stroke', visibility: 'hidden' });
+  const readout = el(wrap, 'p', '마우스·←/→ 키로 시점별 값 보기', 'area-readout');
+  wrap.tabIndex = 0;
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', `${name} 추이. ←/→ 키로 측정 시점을 고릅니다`);
+  readout.setAttribute('aria-live', 'polite');
+  let at = -1;
+  const show = (i) => {
+    at = Math.max(0, Math.min(rows.length - 1, i));
+    const r = rows[at];
+    cross.setAttribute('x1', px(at)); cross.setAttribute('x2', px(at)); cross.setAttribute('visibility', 'visible');
+    const value = r.failed || !isNum(r[key]) ? '확인 불가' : `${Math.round(r[key])}%`;
+    readout.textContent = `${at + 1}/${rows.length}회 · ${kst(r.at)} · ${name} ${value}`;
+    wrap.classList.add('is-active');
+  };
+  const hide = () => { cross.setAttribute('visibility', 'hidden'); wrap.classList.remove('is-active'); };
+  svg.addEventListener('pointermove', (e) => { const b = svg.getBoundingClientRect(); show(Math.round(((e.clientX - b.left) / b.width) * (rows.length - 1))); });
+  svg.addEventListener('pointerleave', hide);
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    show(at < 0 ? rows.length - 1 : at + (e.key === 'ArrowRight' ? 1 : -1));
+  });
+  wrap.addEventListener('blur', hide);
+}
+// 한 줄 비율 막대. parts: [{ value, tone, label, text }]
+function splitBar(parent, parts, label) {
+  const total = parts.reduce((n, p) => n + p.value, 0);
+  const svg = svgEl(parent, 'svg', { viewBox: '0 0 100 10', class: 'split', preserveAspectRatio: 'none', role: 'img', 'aria-label': label });
+  svgEl(svg, 'rect', { x: 0, y: 0, width: 100, height: 10, class: 'tone-empty' });
+  let x = 0;
+  if (total > 0) parts.forEach((p) => { const w = (p.value * 100) / total; if (w > 0) svgEl(svg, 'rect', { x, y: 0, width: Math.max(0, w - 0.8), height: 10, class: `tone-${p.tone}` }); x += w; });
+  const legend = el(parent, 'ul', null, 'legend');
+  parts.forEach((p) => { const li = el(legend, 'li'); el(li, 'i', null, `dot tone-${p.tone}`); el(li, 'span', p.label); el(li, 'b', p.text); });
+}
+// 건수 비교 막대: 오류·경고처럼 서로 다른 종류의 개수를 나란히 비교합니다. 막대 길이는 둘 중 큰 값 기준입니다.
+function countBars(parent, items) {
+  const max = Math.max(1, ...items.map((it) => it.value));
+  const list = el(parent, 'ul', null, 'count-list');
+  list.setAttribute('aria-label', items.map((it) => `${it.label} ${it.value}건`).join(', '));
+  items.forEach((it) => {
+    const li = el(list, 'li', null, `count-row tone-text-${it.tone}`);
+    el(li, 'span', it.label, 'count-name');
+    el(li, 'b', `${it.value}건`, 'count-num');
+    const bar = el(li, 'progress', null, `count-bar count-${it.tone}`);
+    bar.max = max; bar.value = it.value; bar.setAttribute('aria-hidden', 'true');
+  });
+}
+function donut(parent, percent, className, centre, label) {
+  const svg = svgEl(parent, 'svg', { viewBox: '0 0 100 100', class: `donut ${className}`, role: 'img', 'aria-label': label });
+  svgEl(svg, 'circle', { cx: 50, cy: 50, r: 40, class: isNum(percent) ? 'ring-track' : 'ring-track ring-unknown' });
+  if (isNum(percent) && percent > 0) svgEl(svg, 'circle', { cx: 50, cy: 50, r: 40, class: 'ring-value', 'stroke-dasharray': `${(251.33 * Math.min(100, percent)) / 100} 251.33`, transform: 'rotate(-90 50 50)' });
+  svgEl(svg, 'text', { x: 50, y: 57, class: 'ring-number', 'text-anchor': 'middle' }, centre);
+}
+// 칸마다 이미 읽은 값을 새로 배치합니다. 위에서 만든 원문 조각은 지우지 않고 「근거 전문」에 접어 둡니다.
+function bento(root, { parsed, pc, busy, trend, ctx, showExample, openProof, onProof, onRetry }) {
+  const nodes = [...root.children];
+  const take = (title) => {
+    const start = nodes.findIndex((n) => n.tagName === 'H4' && n.textContent.startsWith(title));
+    if (start < 0) return [];
+    let end = start + 1;
+    while (end < nodes.length && nodes[end].tagName !== 'H4') end += 1;
+    return nodes.slice(start, end);
+  };
+  const sections = { detail: take('PC 조회 상세'), sdp: take('SDP 연결'), trend: take('내 PC 추이'), obs: take('관찰 기록') };
+  const [heading, legend, bar, live, core, cards] = nodes;
+  const fresh = !busy && parsed;
+  const card = (parent, className, title, aside) => {
+    const box = el(parent, 'section', null, `panel ${className}`);
+    const top = el(box, 'header', null, 'panel-top');
+    el(top, 'h4', title);
+    if (aside) el(top, 'span', aside, 'panel-aside');
+    return box;
+  };
+  const pill = (parent, tone, text) => el(parent, 'span', text, `pill pill-${tone}`);
+
+  const head = el(root, 'div', null, 'bx-head');
+  const titles = el(head, 'div');
+  heading.textContent = '내 PC 상태';
+  titles.appendChild(heading);
+  const meta = el(titles, 'div', null, 'head-meta');
+  pill(meta, fresh ? (parsed.missing.length ? 'warn' : 'ok') : pc && !busy ? 'fail' : 'idle',
+    fresh ? `실측 ${kst(parsed.reading.at)}` : busy ? '… 조회 중' : pc ? '✕ 조회 실패 · 확인 불가' : '? 아직 조회 전 · 확인 불가');
+  el(meta, 'span', '보안 판정이 아닙니다', 'panel-aside');
+  live.className = 'sr-only';
+  titles.appendChild(live);
+  head.appendChild(bar);
+
+  const top = el(root, 'div', null, 'bx-top');
+  const brief = card(top, 'bx-brief', '점검 브리핑');
+  const list = el(brief, 'ul', null, 'rows');
+  const row = (parent, tone, mark, title, text, status) => {
+    const li = el(parent, 'li', null, 'item');
+    el(li, 'span', mark, `chip chip-${tone}`).setAttribute('aria-hidden', 'true');
+    const body = el(li, 'div', null, 'item-body');
+    el(body, 'strong', title);
+    el(body, 'span', text);
+    if (status) pill(li, tone, status);
+    return body;
+  };
+  if (busy) row(list, 'idle', '…', '조회 중', '끝날 때까지 이전 값을 새 값처럼 보이지 않습니다');
+  else if (!pc) row(list, 'idle', '?', '아직 조회 전', '「내 PC 실측 확인」을 누르면 이 PC를 읽습니다');
+  else if (!parsed) {
+    const body = row(list, 'fail', '✕', `내 PC 조회 실패 · ${pc.code}`, `다음에 할 일: ${nextStep(pc.code)}`);
+    body.parentNode.setAttribute('role', 'alert');
+  } else {
+    if (parsed.missing.length) row(list, 'warn', '?', `확인 못 한 항목 ${parsed.missing.length}개`, parsed.missing.map((n) => `${n}: ${parsed.reasons[n]}`).join(' · '));
+    parsed.observations.forEach((o) => row(list, 'warn', '!', o.what, o.limit));
+    if (!parsed.observations.length) row(list, 'idle', '✓', '기준을 넘은 관찰 없음', '이상이 없다는 보증은 아닙니다');
+    if (!parsed.missing.length) row(list, 'ok', '✓', '6개 항목을 모두 읽었습니다', '읽었다는 뜻이며 안전하다는 판정이 아닙니다');
+  }
+  if (!busy && pc && (!parsed || parsed.missing.length)) {
+    const retry = el(brief, 'button', '다시 조회', 'btn');
+    retry.type = 'button'; retry.dataset.dash = 'retry-pc';
+    retry.addEventListener('click', onRetry);
+  }
+  const coverage = el(brief, 'div', null, 'coverage');
+  const count = fresh ? parsed.ok.length : null;
+  donut(coverage, count == null ? null : (count * 100) / 6, 'donut-small', count == null ? '—' : `${count}/6`, count == null ? '읽은 항목 확인 불가' : `6개 중 ${count}개를 읽었습니다`);
+  const coverageText = el(coverage, 'div', null, 'item-body');
+  el(coverageText, 'strong', '읽은 항목');
+  el(coverageText, 'span', '확인 범위이며 안전 점수가 아닙니다');
+
+  const chart = card(top, 'bx-chart', '내 PC 추이', `최근 ${TREND_MAX}회 · 이 화면을 연 동안만`);
+  const measured = trend.filter((r) => !r.failed).length;
+  if (measured >= 3) {
+    // 지표 요약 줄: 선 모양 견본 + 이름 + 마지막 값 + 이 구간의 최저~최고. 범례 역할도 합니다.
+    const stats = el(chart, 'ul', null, 'trend-stats');
+    SERIES.forEach((s) => {
+      const vals = trend.filter((r) => !r.failed && isNum(r[s.key])).map((r) => r[s.key]);
+      const li = el(el(stats, 'li'), 'button', null, 'trend-stat');
+      li.type = 'button'; li.dataset.series = s.key; li.setAttribute('aria-pressed', 'true');
+      li.setAttribute('aria-label', `${s.name} 선 보이기·숨기기`);
+      const sw = svgEl(li, 'svg', { viewBox: '0 0 28 8', class: 'trend-swatch', 'aria-hidden': 'true' });
+      svgEl(sw, 'line', { x1: 1, x2: 27, y1: 4, y2: 4, stroke: s.color, 'stroke-width': 2.5, 'stroke-dasharray': s.dash, 'stroke-linecap': 'round' });
+      el(li, 'span', `${s.name} (${s.legend.split(' ')[0]})`, 'trend-stat-name');
+      el(li, 'strong', vals.length ? `${Math.round(vals[vals.length - 1])}%` : '확인 불가', 'trend-stat-value');
+      el(li, 'span', vals.length ? `범위 ${Math.round(Math.min(...vals))}–${Math.round(Math.max(...vals))}%` : '', 'trend-stat-range');
+    });
+    const chartBox = el(chart, 'div', null, 'chart-box');
+    chartBox.tabIndex = 0; chartBox.setAttribute('role', 'group'); chartBox.setAttribute('aria-label', '추이 그래프. 좁은 화면에서는 좌우로 밀어 봅니다');
+    const tsvg = trendSvg(chartBox, trend);
+    stats.querySelectorAll('.trend-stat').forEach((btn) => {
+      btn.addEventListener('pointerenter', () => tsvg.eldiFocus(btn.dataset.series));
+      btn.addEventListener('pointerleave', () => tsvg.eldiFocus(null));
+      btn.addEventListener('focus', () => tsvg.eldiFocus(btn.dataset.series));
+      btn.addEventListener('blur', () => tsvg.eldiFocus(null));
+      btn.addEventListener('click', () => btn.setAttribute('aria-pressed', String(tsvg.eldiToggle(btn.dataset.series))));
+    });
+  } else {
+    const empty = el(chart, 'div', null, 'chart-empty');
+    el(empty, 'strong', `${measured} / 3`);
+    el(empty, 'span', '성공한 조회가 3회 쌓이면 추이 그래프를 그립니다');
+  }
+
+  const metrics = el(root, 'div', null, 'bx-metrics');
+  const reading = fresh ? parsed.reading : {};
+  const previous = fresh ? previousMeasured(trend, trend.length - 1) : null;
+  // 작은 지표 카드: [제목 · 변화] / [큰 숫자 | 작은 그림] / [얇은 막대·한 줄 범례]
+  const metric = (title, number, unit, warn, key, tone) => {
+    const box = card(metrics, `metric metric-${tone}${warn ? ' metric-warn' : ''}`, title);
+    const top = box.querySelector('.panel-top');
+    if (warn) pill(top, 'warn', '! 주의');
+    else if (key && number != null && isNum(previous?.[key])) {
+      const diff = number - Math.round(previous[key]);
+      pill(top, 'idle', diff === 0 ? '직전과 같음' : `${diff > 0 ? '+' : '−'}${Math.abs(diff)}%p`);
+    }
+    const main = el(box, 'div', null, 'metric-main');
+    const line = el(main, 'p', null, 'metric-line');
+    el(line, 'strong', number == null ? '확인 불가' : String(number), number == null ? 'metric-value metric-unknown' : 'metric-value');
+    if (number != null) el(line, 'span', unit, 'metric-unit');
+    return { chart: el(main, 'div', null, 'metric-chart'), foot: el(box, 'div', null, 'viz') };
+  };
+  const cpu = metric('CPU 사용률', isNum(reading.cpu) ? reading.cpu : null, '%', reading.cpu >= 90, 'cpu', 'cpu');
+  areaChart(cpu.chart, trend, 'cpuRaw', 'CPU 사용률');
+  el(cpu.foot, 'p', '200ms 짧은 표본 1회씩 · 그래프에 마우스를 올려 시점별 값 보기', 'viz-note');
+  const mem = metric('메모리 사용률', isNum(reading.mem) ? reading.mem : null, '%', reading.mem >= 85, 'mem', 'mem');
+  areaChart(mem.chart, trend, 'mem', '메모리 사용률');
+  if (isNum(reading.memUsed)) splitBar(mem.foot, [{ value: reading.memUsed, tone: 'mem', label: '사용 중', text: gb(reading.memUsed) }, { value: reading.memTotal - reading.memUsed, tone: 'empty', label: '남음', text: gb(reading.memTotal - reading.memUsed) }], `메모리 ${gb(reading.memTotal)} 중 ${gb(reading.memUsed)} 사용`);
+  else el(mem.foot, 'p', '읽은 값 없음', 'viz-note');
+  const disk = metric('디스크 남은 공간', isNum(reading.diskFree) ? reading.diskFree : null, '%', isNum(reading.diskFree) && reading.diskFree < 10, 'diskFree', 'disk');
+  if (isNum(reading.diskFree)) donut(disk.chart, reading.diskFree, 'donut-disk', `${reading.diskFree}%`, `디스크 남은 공간 ${reading.diskFree}%`);
+  if (isNum(reading.diskFreeBytes)) splitBar(disk.foot, [{ value: reading.diskFreeBytes, tone: 'disk', label: '남음', text: gb(reading.diskFreeBytes) }, { value: reading.diskTotal - reading.diskFreeBytes, tone: 'empty', label: '사용 중', text: gb(reading.diskTotal - reading.diskFreeBytes) }], `디스크 ${gb(reading.diskTotal)} 중 ${gb(reading.diskFreeBytes)} 남음`);
+  else el(disk.foot, 'p', '읽은 값 없음', 'viz-note');
+  const events = fresh ? parsed.detail.events : null;
+  const ev = metric('Windows 오류 기록', events ? events.error : null, '건 · 24시간', false, null, 'events');
+  const eventViz = ev.foot;
+  if (events) {
+    countBars(ev.chart, [{ label: '오류', value: events.error, tone: 'error' }, { label: '경고', value: events.warning, tone: 'mem' }]);
+    splitBar(eventViz, [{ value: events.error, tone: 'error', label: '오류', text: `${events.error}건` }, { value: events.warning, tone: 'mem', label: '경고', text: `${events.warning}건` }], `오류 ${events.error}건, 경고 ${events.warning}건`);
+    el(eventViz, 'p', `침해·공격 탐지 결과가 아닙니다${events.truncated ? ' · 일부 집계' : ''}`, 'viz-note');
+  } else el(eventViz, 'p', '읽은 값 없음', 'viz-empty');
+
+  const bottom = el(root, 'div', null, 'bx-bottom');
+  const checks = card(bottom, 'bx-checks', '점검 항목', '읽기만 하며 설정을 바꾸지 않습니다');
+  const checkList = el(checks, 'ul', null, 'rows rows-lined');
+  const detail = fresh ? parsed.detail : {};
+  const off = detail.firewall?.filter((p) => p.enabled !== true) ?? [];
+  if (detail.firewall) row(checkList, off.length ? 'warn' : 'ok', off.length ? '!' : '✓', 'Windows 방화벽', detail.firewall.map((p) => `${p.name} ${p.enabled === true ? '켜짐' : p.enabled === false ? '꺼짐' : '확인 불가'}`).join(' · '), '실측');
+  else row(checkList, 'idle', '?', 'Windows 방화벽', '읽은 값 없음', '확인 불가');
+  if (detail.network) row(checkList, 'ok', '✓', '네트워크', `어댑터 ${detail.network.adapters}개 · IPv4 주소 ${detail.network.ipv4 ?? '확인 불가'}${detail.network.ipv4 == null ? '' : '개'}`, '실측');
+  else row(checkList, 'idle', '?', '네트워크', '읽은 값 없음', '확인 불가');
+  if (showExample) row(checkList, 'example', '≈', '서비스 연결', 'GitHub 부분 결과 · 실제 조회가 아닌 설명용 값', '예시');
+  else row(checkList, 'idle', '?', '서비스 연결', '이 앱은 서비스 키를 받거나 저장하지 않습니다', '연결 전');
+  const mode = ctx?.mode;
+  row(checkList, mode === 'disconnected' ? 'fail' : 'idle', mode === 'disconnected' ? '✕' : '?', 'SDP 서버',
+    mode === 'disconnected' ? 'PC 조회와 별개입니다. 본인·기기·보안 기록은 읽지 않았습니다' : mode === 'demo' ? '예제 자료로 실행 중이며 실제 연결이 아닙니다' : mode === 'connected' ? '연결 설정됨. 보안 상태가 좋다는 뜻은 아닙니다' : '연결 상태를 확인하지 못했습니다',
+    mode === 'disconnected' ? 'SDP 미연결' : mode === 'demo' ? '예제' : mode === 'connected' ? '설정됨' : '확인 불가');
+  row(checkList, 'idle', '?', '패키지 취약점', '이 요약은 조회하지 않습니다. 아래 제공 카드를 쓰세요', '조회 안 함');
+
+  const proof = el(root, 'details', null, 'bx-proof');
+  proof.open = openProof === true;
+  proof.addEventListener('toggle', () => onProof(proof.open));
+  el(proof, 'summary', '근거 전문 보기 (측정 시각 · 직전 비교 · 설명 · 한계)');
+  const sheet = el(proof, 'div', null, 'proof-sheet');
+  [legend, core].forEach((n) => sheet.appendChild(n));
+  cards.querySelector('.figures')?.remove();
+  cards.querySelectorAll('button').forEach((b) => b.remove()); // 「다시 조회」는 위 브리핑 칸에 있습니다.
+  cards.querySelectorAll('[role="alert"]').forEach((n) => n.removeAttribute('role'));
+  sheet.appendChild(cards);
+  sections.trend.filter((n) => !n.querySelector?.('svg')).concat(sections.detail, sections.sdp, sections.obs).forEach((n) => sheet.appendChild(n));
+  sections.trend.filter((n) => n.querySelector?.('svg')).forEach((n) => n.remove()); // 그래프는 위 추이 칸에 한 번만 그립니다.
 }
 
 export function createStudentView({ api, onChange } = {}) {
@@ -214,7 +598,7 @@ export function createStudentView({ api, onChange } = {}) {
     card.setAttribute('aria-label', `${num ? `핵심 ${num}. ` : ''}${title}`);
     el(card, 'h4', `${num ? `${num} ` : ''}${title}`);
     el(card, 'p', value, 'item-title');
-    if (figures) figuresSvg(card, figures, `${figures.map((f) => `${f.label} ${f.value == null ? '확인 불가' : `${f.value}%`}`).join(', ')} (${kind})`);
+    if (figures) figuresBlock(card, figures, `${figures.map((f) => `${f.label} ${f.value == null ? '확인 불가' : `${f.value}%`}`).join(', ')} (${kind})`);
     // 실패는 role="alert"로 바로 알리고, 상태 기호(✓ ✕ ?)를 글자 앞에 붙여 색만으로 구분하지 않습니다.
     const stateBox = el(card, 'p', null, `state ${stateClass}`);
     if (stateClass === 'state-error') stateBox.setAttribute('role', 'alert');
@@ -233,21 +617,23 @@ export function createStudentView({ api, onChange } = {}) {
   function dashboard(ctx) {
     const root = document.createElement('section');
     root.setAttribute('aria-label', '관제 대시보드 요약');
-    el(root, 'h3', '내 PC 관제 요약');
+    el(root, 'h3', '내 PC 점검 현황');
     el(root, 'p', '[실측]은 이 PC에서 방금 잰 값, [예시]는 설명용 고정 값, [확인 불가]는 읽지 못했거나 연결이 없다는 뜻입니다. 이 요약은 보안 판정이 아닙니다.', 'muted');
     const bar = el(root, 'div', null, 'row');
     // 조회 중에도 버튼을 disabled 로 만들지 않습니다(키보드 초점을 잃지 않게). 대신 aria-disabled 로 알리고 눌러도 무시합니다.
     const refresh_ = el(bar, 'button', dash.busy ? '조회 중…' : dash.pc ? '다시 조회' : '내 PC 실측 확인', 'btn');
     refresh_.type = 'button'; refresh_.dataset.dash = 'refresh';
+    icon(refresh_, 'refresh');
     if (dash.busy) refresh_.setAttribute('aria-disabled', 'true');
     refresh_.addEventListener('click', () => refresh('refresh'));
     const ex = el(bar, 'button', dash.showExample ? '예시 숨기기' : '예시 보기', 'btn');
     ex.type = 'button'; ex.dataset.dash = 'example'; ex.setAttribute('aria-pressed', String(dash.showExample));
+    icon(ex, 'eye');
     ex.addEventListener('click', () => { dash.showExample = !dash.showExample; dash.refocus = 'example'; changed(); });
     const live = el(root, 'p', null, dash.busy ? 'state state-loading' : 'muted'); live.setAttribute('role', 'status');
     el(root, 'p', '핵심 기능 3가지: ① 내 PC 점검 ② 서비스 연결 ③ 이상 징후 근거. 패키지 취약점은 아래 제공 카드가 조회합니다.', 'muted');
 
-    const cards = el(root, 'div', null, 'grid-2');
+    const cards = el(root, 'div', null, 'dash-cards');
     cards.setAttribute('aria-busy', String(dash.busy));
     const pc = dash.pc;
     const parsed = pc?.status === 'ok' ? pc.parsed : null;
@@ -255,7 +641,7 @@ export function createStudentView({ api, onChange } = {}) {
     if (dash.busy) tile(cards, { num: '①', title: '내 PC 점검', value: '조회 중…', stateClass: 'state-loading', stateText: '잠시만 기다려 주세요(최대 약 10초). 이전 값을 새 값처럼 보이지 않습니다', kind: '[확인 불가]', meta: '조회가 끝나기 전' });
     else if (!pc) tile(cards, { num: '①', title: '내 PC 점검', value: '아직 조회 전', stateClass: 'state-empty', stateText: '확인 불가 · 「내 PC 실측 확인」을 눌러 주세요', kind: '[확인 불가]', meta: '조회한 값 없음' });
     else if (!parsed) tile(cards, { num: '①', title: '내 PC 점검', value: '조회 실패', stateClass: 'state-error', stateText: `실패한 항목: 내 PC 조회 전체 · 오류 코드 ${pc.code} · 정상으로 바꾸지 않았습니다`, next: nextStep(pc.code), retryKey: 'retry-pc', kind: '[확인 불가]', meta: `조회 시도 ${kst(pc.at)}` });
-    else tile(cards, { num: '①', title: '내 PC 점검', value: `실측 ${parsed.ok.length}/6개`, figures: [{ label: 'CPU 사용률', value: parsed.reading.cpu ?? null }, { label: '메모리 사용률', value: parsed.reading.mem ?? null }, { label: '디스크 남은 공간', value: parsed.reading.diskFree ?? null }], stateClass: parsed.missing.length ? 'state-empty' : 'state-ok', stateText: parsed.missing.length ? `실패한 항목 ${parsed.missing.length}개: ${parsed.missing.map((n) => `${n}(${parsed.reasons[n]})`).join(' · ')}` : '조회 성공', next: parsed.missing.length ? nextForMissing(parsed) : null, retryKey: parsed.missing.length ? 'retry-pc' : null, kind: '[실측]', meta: `이 PC · ${kst(parsed.reading.at)}` });
+    else tile(cards, { num: '①', title: '내 PC 점검', value: `실측 ${parsed.ok.length}/6개`, figures: [{ label: 'CPU 사용률', value: parsed.reading.cpu ?? null, limit: 90 }, { label: '메모리 사용률', value: parsed.reading.mem ?? null, limit: 85 }, { label: '디스크 남은 공간', value: parsed.reading.diskFree ?? null, limit: 10, low: true }], stateClass: parsed.missing.length ? 'state-empty' : 'state-ok', stateText: parsed.missing.length ? `실패한 항목 ${parsed.missing.length}개: ${parsed.missing.map((n) => `${n}(${parsed.reasons[n]})`).join(' · ')}` : '조회 성공', next: parsed.missing.length ? nextForMissing(parsed) : null, retryKey: parsed.missing.length ? 'retry-pc' : null, kind: '[실측]', meta: `이 PC · ${kst(parsed.reading.at)}` });
     // 2) 서비스 연결
     if (dash.showExample) tile(cards, { num: '②', title: '서비스 연결', value: 'GitHub: 부분 결과', stateClass: 'state-empty', stateText: '개인 계정 항목만 읽음 · 조직 정책은 권한 부족', kind: '[예시]', meta: '실제 조회가 아닌 설명용 값' });
     else tile(cards, { num: '②', title: '서비스 연결', value: '연결 전', stateClass: 'state-empty', stateText: '확인 불가 · 이 앱은 서비스 키를 받거나 저장하지 않습니다', kind: '[확인 불가]', meta: '연결한 서비스 없음' });
@@ -352,6 +738,7 @@ export function createStudentView({ api, onChange } = {}) {
       el(li, 'span', '설명용 값입니다. 실제 계정을 조회한 결과가 아닙니다.', 'muted');
     }
     live.textContent = dash.busy ? '내 PC 값을 확인하는 중입니다.' : pc ? (parsed ? '확인을 마쳤습니다.' : '확인에 실패했습니다.') : '';
+    bento(root, { parsed, pc, busy: dash.busy, trend: dash.trend, ctx, showExample: dash.showExample, openProof: dash.proofOpen, onProof: (open) => { dash.proofOpen = open; }, onRetry: () => refresh('retry-pc') });
     // 다시 그린 뒤 방금 누른 버튼으로 초점을 돌려줍니다(키보드 사용자가 위치를 잃지 않게).
     if (dash.refocus) {
       // 조회 중에는 맨 위 버튼으로, 끝난 뒤에는 방금 누른 버튼으로(없으면 맨 위 버튼으로) 초점을 돌려줍니다.
@@ -368,8 +755,12 @@ export function createStudentView({ api, onChange } = {}) {
       const root = document.createElement('section');
       root.appendChild(dashboard(ctx));
       const legacy = this.renderLegacyStatus(ctx);
-      el(root, 'h3', '기기 · 세션 · 알림 · 도움정보');
-      root.appendChild(legacy);
+      // 기존 16단계 칸은 그대로 두고 접어 둡니다. 다시 그려도 펼침 상태를 기억합니다.
+      const more = el(root, 'details', null, 'dash-more');
+      more.open = dash.moreOpen === true;
+      more.addEventListener('toggle', () => { dash.moreOpen = more.open; });
+      el(more, 'summary', '기기 · 세션 · 알림 · 도움정보 (서버 연결이 필요한 항목)');
+      more.appendChild(legacy);
       return root;
     },
     renderIdentity({ me, devices, sessions }) {

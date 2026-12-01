@@ -29,24 +29,26 @@
   <div class="layout">
     <nav class="sidebar" aria-label="주 메뉴">
       <div role="tablist" aria-orientation="vertical" id="nav">
-        <button type="button" role="tab" id="tab-protection" data-testid="nav-protection" data-view="protection" aria-controls="view-protection" aria-selected="true" tabindex="0">보호 현황</button>
-        <button type="button" role="tab" id="tab-apps" data-testid="nav-apps" data-view="apps" aria-controls="view-apps" aria-selected="false" tabindex="-1">업무 앱</button>
-        <button type="button" role="tab" id="tab-records" data-testid="nav-records" data-view="records" aria-controls="view-records" aria-selected="false" tabindex="-1">보안 기록</button>
+        <button type="button" role="tab" id="tab-protection" data-testid="nav-protection" data-view="protection" aria-controls="view-protection" aria-selected="true" tabindex="0"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3 5 6v5c0 4.5 3 8.2 7 10 4-1.8 7-5.5 7-10V6l-7-3ZM9 12l2.2 2.2L15.5 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>보호 현황</span></button>
+        <button type="button" role="tab" id="tab-apps" data-testid="nav-apps" data-view="apps" aria-controls="view-apps" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>업무 앱</span></button>
+        <button type="button" role="tab" id="tab-records" data-testid="nav-records" data-view="records" aria-controls="view-records" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>보안 기록</span></button>
       </div>
       <p class="sidebar-note">메뉴는 위·아래 방향키로 이동할 수 있습니다.</p>
     </nav>
 
     <main id="main" tabindex="-1">
-      <div id="error-message" class="error-banner" data-testid="error-message" role="alert" hidden></div>
       <p id="appearance-notice" class="appearance-notice" data-testid="appearance-notice" role="status" aria-live="polite" hidden></p>
 
-      <p class="notice">
-        <strong>제공 공통 UI</strong>와 <strong>학생 구현 표시</strong>(student/extension.mjs)는 구분되어 있습니다.
-        제공 코드는 학생 성취로 계산되지 않으며, 예제(demo)·연결 없음 상태는 실제 연결 성공이 아닙니다.
-      </p>
 
       <section id="view-protection" class="view" role="tabpanel" aria-labelledby="tab-protection">
-        <h1>보호 현황</h1>
+        <div class="hero">
+          <h1>내 PC 상태</h1>
+          <p class="hero-lead">직접 잰 값만 크게 보여 줍니다. 보안 판정이 아닙니다.</p>
+        </div>
+        <section class="card student dashboard" aria-labelledby="student-status-title">
+          <h2 id="student-status-title">학생 상태·알림 표시 <span class="tag tag-student">student/extension.mjs · renderStatus</span></h2>
+          <div id="student-status" class="student-slot" aria-live="polite"></div>
+        </section>
         <section id="pc-status" class="card provided" aria-label="내 PC 상태"></section>
         <section id="local-pc-notice" class="card provided local-pc-notice" data-testid="local-pc-notice" aria-labelledby="local-pc-notice-title" tabindex="-1" hidden>
           <h2 id="local-pc-notice-title">내 PC 점검 모드 <span class="tag">제공 · 실행 안내</span></h2>
@@ -88,11 +90,6 @@
             <div id="sessions" aria-live="polite"></div>
           </section>
         </div>
-
-        <section class="card student" aria-labelledby="student-status-title">
-          <h2 id="student-status-title">학생 상태·알림 표시 <span class="tag tag-student">student/extension.mjs · renderStatus</span></h2>
-          <div id="student-status" class="student-slot" aria-live="polite"></div>
-        </section>
 
         <section class="card provided" aria-labelledby="diag-title">
           <h2 id="diag-title">도움정보 <span class="tag">제공</span></h2>
@@ -243,6 +240,11 @@
           <div id="student-action" class="student-slot" aria-live="polite"></div>
         </section>
       </section>
+        <div id="error-message" class="error-banner" data-testid="error-message" role="alert" hidden></div>
+      <p class="notice">
+        <strong>제공 공통 UI</strong>와 <strong>학생 구현 표시</strong>(student/extension.mjs)는 구분되어 있습니다.
+        제공 코드는 학생 성취로 계산되지 않으며, 예제(demo)·연결 없음 상태는 실제 연결 성공이 아닙니다.
+      </p>
     </main>
   </div>
 </body>
